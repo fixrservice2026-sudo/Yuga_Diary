@@ -20,27 +20,110 @@ jobs:
         with:
           channel: 'stable'
 
-      - name: Initialize Android project files
+      - name: Initialize Android project, permissions, Alarm & Calendar bridge
         run: |
           flutter create . --project-name yugas_diary --org com.fixrservice
           python3 - << 'PY'
+          import os
           p = "android/app/src/main/AndroidManifest.xml"
           with open(p, "r") as f:
               txt = f.read()
-          perms = '    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <uses-permission android:name="android.permission.INTERNET"/>\n'
+          perms = (
+              '    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n'
+              '    <uses-permission android:name="android.permission.INTERNET"/>\n'
+              '    <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>\n'
+          )
           if "RECORD_AUDIO" not in txt:
               txt = txt.replace("<application", perms + "    <application", 1)
-          queries = '    <queries><intent><action android:name="android.speech.RecognitionService" /></intent></queries>\n'
+          elif "SET_ALARM" not in txt:
+              txt = txt.replace("<application", '    <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>\n    <application', 1)
+          queries = (
+              '    <queries>\n'
+              '        <intent><action android:name="android.speech.RecognitionService" /></intent>\n'
+              '        <intent><action android:name="android.intent.action.SET_ALARM" /></intent>\n'
+              '        <intent><action android:name="android.intent.action.INSERT" /><data android:mimeType="vnd.android.cursor.item/event" /></intent>\n'
+              '    </queries>\n'
+          )
           if "RecognitionService" not in txt:
               txt = txt.replace("</manifest>", queries + "</manifest>", 1)
           txt = txt.replace('android:label="yugas_diary"', 'android:label="Yuga\'s Diary"')
           with open(p, "w") as f:
               f.write(txt)
+
+          kt_dir = "android/app/src/main/kotlin/com/fixrservice/yugas_diary"
+          os.makedirs(kt_dir, exist_ok=True)
+          kt_code = '''package com.fixrservice.yugas_diary
+
+          import android.content.Intent
+          import android.provider.AlarmClock
+          import android.provider.CalendarContract
+          import io.flutter.embedding.android.FlutterActivity
+          import io.flutter.embedding.engine.FlutterEngine
+          import io.flutter.plugin.common.MethodChannel
+
+          class MainActivity : FlutterActivity() {
+              private val CHANNEL = "com.fixrservice.yugas_diary/system"
+
+              override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+                  super.configureFlutterEngine(flutterEngine)
+                  MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
+                      when (call.method) {
+                          "setAlarm" -> {
+                              try {
+                                  val hour = call.argument<Int>("hour") ?: 7
+                                  val minute = call.argument<Int>("minute") ?: 0
+                                  val message = call.argument<String>("message") ?: "Yuga's Diary Reminder"
+                                  val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                                      putExtra(AlarmClock.EXTRA_HOUR, hour)
+                                      putExtra(AlarmClock.EXTRA_MINUTES, minute)
+                                      putExtra(AlarmClock.EXTRA_MESSAGE, message)
+                                      putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                                      flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                  }
+                                  startActivity(intent)
+                                  result.success(true)
+                              } catch (e: Exception) {
+                                  result.error("ALARM_ERR", e.message, null)
+                              }
+                          }
+                          "addCalendarEvent" -> {
+                              try {
+                                  val title = call.argument<String>("title") ?: "Yuga's Diary Reminder"
+                                  val description = call.argument<String>("description") ?: ""
+                                  val startMillis = call.argument<Long>("startMillis") ?: System.currentTimeMillis()
+                                  val endMillis = call.argument<Long>("endMillis") ?: (startMillis + 3600000L)
+                                  val intent = Intent(Intent.ACTION_INSERT).apply {
+                                      data = CalendarContract.Events.CONTENT_URI
+                                      putExtra(CalendarContract.Events.TITLE, title)
+                                      putExtra(CalendarContract.Events.DESCRIPTION, description)
+                                      putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMillis)
+                                      putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMillis)
+                                      flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                  }
+                                  startActivity(intent)
+                                  result.success(true)
+                              } catch (e: Exception) {
+                                  result.error("CAL_ERR", e.message, null)
+                              }
+                          }
+                          else -> result.notImplemented()
+                      }
+                  }
+              }
+          }
+          '''
+          import textwrap
+          with open(os.path.join(kt_dir, "MainActivity.kt"), "w") as f:
+              f.write(textwrap.dedent(kt_code).lstrip())
           PY
+
+      - name: Get packages & generate App Icon
+        run: |
+          flutter pub get
+          dart run flutter_launcher_icons
 
       - name: Build Release APK
         run: |
-          flutter pub get
           flutter build apk --release
 
       - name: Upload APK Artifact
