@@ -1,22 +1,50 @@
-name: yugas_diary
-description: Yuga's Diary - Tamil & English AI Voice Diary
-publish_to: 'none'
-version: 1.0.0+1
+name: Build Yugas Diary APK
 
-environment:
-  sdk: '>=3.2.0 <4.0.0'
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
 
-dependencies:
-  flutter:
-    sdk: flutter
-  shared_preferences: 2.2.3
-  speech_to_text: 7.0.0
-  flutter_tts: 4.0.2
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
-dev_dependencies:
-  flutter_test:
-    sdk: flutter
-  flutter_lints: ^4.0.0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
 
-flutter:
-  uses-material-design: true
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+
+      - name: Initialize Android project files
+        run: |
+          flutter create . --project-name yugas_diary --org com.fixrservice
+          python3 - << 'PY'
+          p = "android/app/src/main/AndroidManifest.xml"
+          with open(p, "r") as f:
+              txt = f.read()
+          perms = '    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <uses-permission android:name="android.permission.INTERNET"/>\n'
+          if "RECORD_AUDIO" not in txt:
+              txt = txt.replace("<application", perms + "    <application", 1)
+          queries = '    <queries><intent><action android:name="android.speech.RecognitionService" /></intent></queries>\n'
+          if "RecognitionService" not in txt:
+              txt = txt.replace("</manifest>", queries + "</manifest>", 1)
+          txt = txt.replace('android:label="yugas_diary"', 'android:label="Yuga\'s Diary"')
+          with open(p, "w") as f:
+              f.write(txt)
+          PY
+
+      - name: Build Release APK
+        run: |
+          flutter pub get
+          flutter build apk --release
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Yugas-Diary-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
